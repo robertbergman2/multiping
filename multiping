@@ -44,6 +44,20 @@ def load_targets_from_file(filepath):
         print(f"{COLORS['bad']}Error reading file: {e}{RESET}")
         sys.exit(1)
 
+def load_targets_from_stdin():
+    """Load IP addresses/hostnames from stdin (one per line)."""
+    targets = []
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            # Skip empty lines and comments
+            if line and not line.startswith('#'):
+                targets.append(line)
+        return targets
+    except Exception as e:
+        print(f"{COLORS['bad']}Error reading from stdin: {e}{RESET}")
+        sys.exit(1)
+
 def is_ipv6(target):
     """Check if target is literally an IPv6 address (not a hostname)."""
     try:
@@ -171,8 +185,10 @@ def parse_arguments():
         epilog='''
 Examples:
   %(prog)s                          # Use default targets (8.8.8.8, 1.1.1.1, 9.9.9.9)
+  %(prog)s 8.8.8.8 1.1.1.1          # Monitor specific IP addresses
+  %(prog)s google.com cloudflare.com # Monitor hostnames
   %(prog)s -f targets.txt           # Load targets from file
-  %(prog)s --file hosts.txt         # Load targets from file (long form)
+  echo "8.8.8.8\\n1.1.1.1" | %(prog)s # Pipe IP addresses from stdin
 
 File format (one target per line):
   8.8.8.8
@@ -181,6 +197,11 @@ File format (one target per line):
   google.com
   # Comments start with #
         '''
+    )
+    parser.add_argument(
+        'targets',
+        nargs='*',
+        help='IP addresses or hostnames to monitor'
     )
     parser.add_argument(
         '-f', '--file',
@@ -195,16 +216,37 @@ def main():
     # Parse command line arguments
     args = parse_arguments()
 
-    # Load targets from file or use defaults
+    # Determine targets from various sources (priority order)
+    targets = None
+
+    # 1. Check for file argument
     if args.file:
         targets = load_targets_from_file(args.file)
         if not targets:
             print(f"{COLORS['bad']}Error: No valid targets found in file{RESET}")
             sys.exit(1)
         print(f"\n{COLORS['cyan']}Loaded {len(targets)} target(s) from {args.file}{RESET}")
+    # 2. Check for command line arguments
+    elif args.targets:
+        targets = args.targets
+        print(f"\n{COLORS['cyan']}Monitoring {len(targets)} target(s) from command line{RESET}")
+    # 3. Check for piped input from stdin
+    elif not sys.stdin.isatty():
+        targets = load_targets_from_stdin()
+        if targets:
+            print(f"\n{COLORS['cyan']}Loaded {len(targets)} target(s) from stdin{RESET}")
+        else:
+            print(f"{COLORS['bad']}Error: No valid targets found in stdin{RESET}")
+            sys.exit(1)
+    # 4. Use defaults and show helpful message
     else:
         targets = default_targets
-        print(f"\n{COLORS['cyan']}Using default targets{RESET}")
+        print(f"\n{COLORS['cyan']}Using default targets: {', '.join(default_targets)}{RESET}")
+        print(f"\n{COLORS['grey']}💡 Tip: Add more IP addresses to monitor:{RESET}")
+        print(f"{COLORS['grey']}   • Direct:  multiping 8.8.8.8 1.1.1.1 google.com{RESET}")
+        print(f"{COLORS['grey']}   • File:    multiping -f targets.txt{RESET}")
+        print(f"{COLORS['grey']}   • Piped:   echo \"8.8.8.8\\n1.1.1.1\" | multiping{RESET}")
+        print(f"{COLORS['grey']}   • Help:    multiping --help{RESET}\n")
 
     # Setup signal handler for Ctrl+C
     signal.signal(signal.SIGINT, signal_handler)

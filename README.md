@@ -8,7 +8,8 @@ A visual network monitoring tool that pings multiple targets simultaneously and 
 - **Visual scrolling display**: Color-coded blocks showing ping status over time
 - **IPv4 and IPv6 support**: Works with both IP versions
 - **Hostname resolution**: Accepts hostnames and resolves them to IPs
-- **File-based targets**: Load targets from a text file
+- **Multiple input methods**: Direct arguments, file-based, or piped from stdin
+- **Helpful tips**: Shows usage examples when running with default targets
 - **Graceful shutdown**: Clean exit with statistics on Ctrl+C
 - **Cross-platform**: Works on Linux, macOS, and Windows
 
@@ -26,9 +27,25 @@ A visual network monitoring tool that pings multiple targets simultaneously and 
 ```
 Monitors default targets: 8.8.8.8, 1.1.1.1, 9.9.9.9
 
+When run without arguments, the tool displays helpful tips on how to add more IP addresses.
+
+### Direct IP addresses or hostnames
+```bash
+./multiping 8.8.8.8 1.1.1.1
+./multiping google.com cloudflare.com
+./multiping 8.8.8.8 google.com 1.1.1.1
+```
+
 ### Load targets from file
 ```bash
 ./multiping -f targets.txt
+./multiping --file hosts.txt
+```
+
+### Pipe IP addresses from stdin
+```bash
+echo -e "8.8.8.8\n1.1.1.1\ngoogle.com" | ./multiping
+cat targets.txt | ./multiping
 ```
 
 ### File format
@@ -40,6 +57,13 @@ Create a text file with one target per line:
 google.com
 # Comments start with #
 ```
+
+### Priority order
+When multiple input methods are available, multiping uses this priority:
+1. File argument (`-f targets.txt`)
+2. Command-line arguments (`8.8.8.8 1.1.1.1`)
+3. Piped stdin
+4. Default targets
 
 ## Requirements
 
