@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+import subprocess, time, sys, platform, signal, argparse, socket
+
+# ===== Configuration =====
+default_targets = ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+interval = 2      # seconds between pings
+duration = 0      # total run time in seconds (0 = run forever)
+ping_timeout = 2  # seconds to wait for ping reply
+max_samples = 60  # number of samples to keep visible
+# ==========================
+
+RESET = "\033[0m"
+COLORS = {
+    "good": "\033[92m",   # green
+    "warn": "\033[93m",   # yellow
+    "bad":  "\033[91m",   # red
+    "grey": "\033[90m",   # dim
+    "cyan": "\033[96m"    # cyan for indicators
+}
+
+# Flag for graceful shutdown
+running = True
+
+def signal_handler(_sig, _frame):
+    """Handle Ctrl+C gracefully."""
+    global running
+    running = False
+
+def load_targets_from_file(filepath):
+    """Load IP addresses/hostnames from a file (one per line)."""
+    targets = []
+    try:
+        with open(filepath, 'r') as f:
+            for line in f:
+                line = line.strip()
+                # Skip empty lines and comments
+                if line and not line.startswith('#'):
+                    targets.append(line)
+        return targets
+    except FileNotFoundError:
+        print(f"{COLORS['bad']}Error: File '{filepath}' not found{RESET}")
+        sys.exit(1)
+    except Exception as e:
+        print(f"{COLORS['bad']}Error reading file: {e}{RESET}")
+        sys.exit(1)
+
+def is_ipv6(target):
+    """Check if target is literally an IPv6 address (not a hostname)."""
+    try:
+        socket.inet_pton(socket.AF_INET6, target)
+        return True
+    except (socket.error, OSError):
+        return False
+
+def is_ipv4(target):
+    """Check if target is literally an IPv4 address."""
+    try:
+        socket.inet_pton(socket.AF_INET, target)
+        return True
+    except (socket.error, OSError):
+        return False
+
+def resolve_hostname(target):
+    """Resolve hostname to IP address. Returns None if it's already an IP or fails."""
+    # If it's already an IP address, return None
+    if is_ipv4(target) or is_ipv6(target):
+        return None
+
+    # Try to resolve hostname
+    try:
+        addrinfo = socket.getaddrinfo(target, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        if addrinfo:
+            # Get the first resolved IP
+            ip = addrinfo[0][4][0]
+            return ip
+    except socket.gaierror:
+        return None
+    return None
+
+def clear_screen():
+    """Clear screen and move cursor to top."""
+    sys.stdout.write("\033[H\033[J")
+
+def ping_host(target):
+    """Ping target once and return (success, latency_ms). Supports IPv4 and IPv6."""
+    system = platform.system().lower()
+    is_v6 = is_ipv6(target)
+
+    if system == "windows":
+        # Windows uses 'ping' for both IPv4 and IPv6
+        cmd = ["ping", "-n", "1", "-w", str(ping_timeout * 1000), target]
+    elif system == "darwin":  # macOS
+        if is_v6:
+            cmd = ["ping6", "-c", "1", "-W", str(ping_timeout * 1000), target]
+        else:
+            cmd = ["ping", "-c", "1", "-W", str(ping_timeout * 1000), target]
+    else:  # Linux and others
+        if is_v6:
+            cmd = ["ping6", "-c", "1", "-W", str(ping_timeout), target]
+        else:
+            cmd = ["ping", "-c", "1", "-W", str(ping_timeout), target]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True,  # Python 3.6+ compatible (text=True is 3.7+)
+            timeout=ping_timeout + 1,
+        )
+        if proc.returncode == 0:
+            # try to extract latency
+            for line in proc.stdout.splitlines():
+                if "time=" in line:
+                    try:
+                        latency = float(line.split("time=")[1].split()[0].replace("ms", ""))
+                        return True, latency
+                    except Exception:
+                        return True, None
+            return True, None
+        else:
+            return False, None
+    except subprocess.TimeoutExpired:
+        return False, None
+    except FileNotFoundError:
+        # ping6 command not found, try with ping -6 on some systems
+        if is_v6 and system not in ["windows"]:
+            try:
+                cmd = ["ping", "-6", "-c", "1", "-W", str(ping_timeout), target]
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    universal_newlines=True,  # Python 3.6+ compatible
+                    timeout=ping_timeout + 1,
+                )
+                if proc.returncode == 0:
+                    for line in proc.stdout.splitlines():
+                        if "time=" in line:
+                            try:
+                                latency = float(line.split("time=")[1].split()[0].replace("ms", ""))
+                                return True, latency
+                            except Exception:
+                                return True, None
+                    return True, None
+            except Exception:
+                pass
+        return False, None
+
+def color_for_result(success, latency):
+    """Return color based on latency or failure."""
+    if not success:
+        return COLORS["bad"]       # red = lost packet
+    elif latency is not None and latency > 100:
+        return COLORS["warn"]      # yellow = slow ping
+    else:
+        return COLORS["good"]      # green = healthy
+
+def format_elapsed(seconds):
+    """Format elapsed time as HH:MM:SS."""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+def parse_arguments():
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(
+        description='Multi-target ping monitor with visual scrolling display',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''
+Examples:
+  %(prog)s                          # Use default targets (8.8.8.8, 1.1.1.1, 9.9.9.9)
+  %(prog)s -f targets.txt           # Load targets from file
+  %(prog)s --file hosts.txt         # Load targets from file (long form)
+
+File format (one target per line):
+  8.8.8.8
+  1.1.1.1
+  2001:4860:4860::8888
+  google.com
+  # Comments start with #
+        '''
+    )
+    parser.add_argument(
+        '-f', '--file',
+        metavar='FILE',
+        help='File containing IP addresses or hostnames (one per line)'
+    )
+    return parser.parse_args()
+
+def main():
+    global running
+
+    # Parse command line arguments
+    args = parse_arguments()
+
+    # Load targets from file or use defaults
+    if args.file:
+        targets = load_targets_from_file(args.file)
+        if not targets:
+            print(f"{COLORS['bad']}Error: No valid targets found in file{RESET}")
+            sys.exit(1)
+        print(f"\n{COLORS['cyan']}Loaded {len(targets)} target(s) from {args.file}{RESET}")
+    else:
+        targets = default_targets
+        print(f"\n{COLORS['cyan']}Using default targets{RESET}")
+
+    # Setup signal handler for Ctrl+C
+    signal.signal(signal.SIGINT, signal_handler)
+
+    # Resolve hostnames and create display names
+    print(f"{COLORS['cyan']}Resolving hostnames...{RESET}")
+    target_display_names = {}
+    for t in targets:
+        resolved_ip = resolve_hostname(t)
+        if resolved_ip:
+            target_display_names[t] = f"{t} ({resolved_ip})"
+        else:
+            target_display_names[t] = t
+
+    samples = {t: [] for t in targets}
+    start_time = time.time()
+    ping_count = 0
+
+    print(f"{COLORS['cyan']}Starting ping monitor...{RESET}")
+    print(f"Press Ctrl+C to stop\n")
+    time.sleep(1)
+
+    while running:
+        ping_count += 1
+        new_data = False
+
+        # Ping all targets
+        for t in targets:
+            success, latency = ping_host(t)
+            color = color_for_result(success, latency)
+            samples[t].append(f"{color}█{RESET}")
+            new_data = True
+
+            # Keep only max_samples for scrolling effect
+            if len(samples[t]) > max_samples:
+                samples[t] = samples[t][-max_samples:]
+
+        # Calculate elapsed time
+        elapsed = time.time() - start_time
+        elapsed_str = format_elapsed(elapsed)
+
+        # Clear and redraw
+        clear_screen()
+
+        # Header with scrolling indicator
+        if new_data and ping_count > 1:
+            scroll_indicator = f"{COLORS['cyan']}◄{RESET} scrolling"
+        else:
+            scroll_indicator = ""
+
+        print(f"╔═══════════════════════════════════════════════════════════════════════╗")
+        print(f"║ {COLORS['cyan']}🌈 PING MONITOR{RESET} - Continuous until Ctrl+C                       ║")
+        print(f"╚═══════════════════════════════════════════════════════════════════════╝")
+        print(f"\n⏱  Elapsed: {elapsed_str}  │  Pings: {ping_count}  {scroll_indicator}\n")
+        print(f"Legend: {COLORS['good']}█{RESET} = Good (<100ms)  {COLORS['warn']}█{RESET} = Slow (>100ms)  {COLORS['bad']}█{RESET} = Lost\n")
+
+        # Display ping history for each target
+        max_target_len = max(len(target_display_names[t]) for t in targets)
+        for t in targets:
+            line = "".join(samples[t])
+            # Add arrow indicator showing newest data
+            if len(samples[t]) >= max_samples:
+                indicator = f" {COLORS['cyan']}←{RESET}"
+            else:
+                indicator = ""
+            # Add IPv6 indicator (check the actual target, not display name)
+            v6_indicator = f"{COLORS['grey']}[v6]{RESET} " if is_ipv6(t) else ""
+            target_display = f"{target_display_names[t]:<{max_target_len}}"
+            print(f"{v6_indicator}{target_display} {line}{indicator}")
+
+        print(f"\n{COLORS['grey']}(Showing last {max_samples} pings, newest on right){RESET}")
+        sys.stdout.flush()
+
+        # Check if we should stop based on duration
+        if duration and elapsed >= duration:
+            break
+
+        # Wait for next interval
+        time.sleep(interval)
+
+    # Final summary
+    print(f"\n\n{COLORS['cyan']}╔════════════════════════════╗{RESET}")
+    print(f"{COLORS['cyan']}║{RESET}  Monitor stopped by user  {COLORS['cyan']}║{RESET}")
+    print(f"{COLORS['cyan']}╚════════════════════════════╝{RESET}\n")
+    print(f"Total runtime: {format_elapsed(time.time() - start_time)}")
+    print(f"Total pings: {ping_count}\n")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(f"\n\n{COLORS['cyan']}✓ Stopped by user{RESET}\n")
+        sys.exit(0)
