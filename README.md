@@ -2,6 +2,18 @@
 
 A visual network monitoring tool that pings multiple targets simultaneously and displays real-time results with color-coded indicators.
 
+## Quick Start
+
+```bash
+# Clone and run
+git clone https://github.com/robertbergman2/multiping.git
+cd multiping
+chmod +x multiping
+./multiping
+```
+
+For detailed installation instructions, see [INSTALL.md](INSTALL.md).
+
 ## Features
 
 - **Multi-target monitoring**: Ping multiple hosts simultaneously
